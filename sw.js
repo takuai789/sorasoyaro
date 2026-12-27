@@ -5,7 +5,7 @@
 // - アイコン等の静的アセットはキャッシュ優先（速さ重視）
 // CACHE の数字を上げるたびに「新しいバージョン」として検知される。
 // リリース時は index.html の APP_VERSION と必ずセットで上げること。
-const CACHE = 'sorasoyaro-v1-0-0';
+const CACHE = 'sorasoyaro-v1-0-1';
 const ASSETS = [
   './',
   './index.html',
@@ -14,10 +14,18 @@ const ASSETS = [
   './icon-512.png',
 ];
 
+// 公開の直後は、sw.js だけ新しくて index.html がまだ古いことがある。
+// そのまま保存すると、更新のお知らせが出ないまま古い画面に固定されるので、版がそろうまで入れない（次に開いたときにやり直す）
+const VERSION = CACHE.replace('sorasoyaro-v', '').replace(/-/g, '.');
 self.addEventListener('install', (e) => {
   // skipWaiting はしない。新SWは待機し、ユーザーが「更新」を押したら有効化する。
-  // HTTPキャッシュの古い版をつかまないよう、必ずサーバーから取り直す
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' })))));
+  e.waitUntil((async () => {
+    const res = await fetch(new Request('./index.html', { cache: 'reload' }));
+    if (!res.ok || !(await res.clone().text()).includes(`APP_VERSION = '${VERSION}'`)) throw new Error('index.html がまだ新しくない');
+    const c = await caches.open(CACHE);
+    await c.addAll(ASSETS.filter((u) => u !== './' && u !== './index.html').map((u) => new Request(u, { cache: 'reload' })));
+    await c.put('./index.html', res);
+  })());
 });
 
 self.addEventListener('activate', (e) => {
@@ -55,13 +63,13 @@ self.addEventListener('fetch', (e) => {
     || url.pathname.endsWith('/')
     || url.pathname.endsWith('index.html');
   if (isHTML) {
-    e.respondWith(
-      caches.match('./index.html').then((cached) => cached || fetch(req).then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put('./index.html', copy));
-        return res;
-      }))
-    );
+    e.respondWith((async () => {
+      const c = await caches.open(CACHE), cached = await c.match('./index.html');
+      if (cached) return cached;
+      const res = await fetch(new Request('./index.html', { cache: 'no-cache' }));   // 端末に残った古い画面を拾わない
+      if (res.ok) await c.put('./index.html', res.clone());
+      return res;
+    })());
     return;
   }
 
